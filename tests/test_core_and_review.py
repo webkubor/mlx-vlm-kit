@@ -210,6 +210,37 @@ class TestCliArguments(unittest.TestCase):
         self.assertIn("--context", result.stdout)
         self.assertIn("--criteria", result.stdout)
         self.assertIn("--fail-on-issues", result.stdout)
+        self.assertIn("--fast", result.stdout)
+
+    def test_ui_review_fast_and_batch_in_single_process(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from vlmkit.cli import cmd_ui_review
+
+        calls = []
+
+        def fake_ask(img, prompt, model_dir=None, max_tokens=400, verbose=False):
+            calls.append((img, max_tokens))
+            return {"text": '{"findings":[]}', "elapsed_secs": 1.2}
+
+        args = SimpleNamespace(
+            images=["a.png", "b.png"],
+            context=None,
+            criteria=None,
+            fail_on_issues=True,
+            fast=True,
+            zoom=0.0,
+            max_findings=3,
+            model=None,
+            max_tokens=400,
+            json=True,
+        )
+        with patch("vlmkit.cli.ask", side_effect=fake_ask):
+            rc = cmd_ui_review(args)
+        self.assertEqual(rc, 0)
+        # --fast runs exactly 1 pass per image (2 total instead of 6)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1], 220)
 
     def test_json_flag_accepted_after_subcommand(self):
         """`vlm ask img --q "..." --json` 是调用方的常用写法。"""

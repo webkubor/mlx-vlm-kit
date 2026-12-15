@@ -206,33 +206,23 @@ def cmd_cover_check(args):
     return 0
 
 
-def cmd_ui_review(args):
-    """两段式审查，复核优先。
-
-    为什么要这个顺序（实测数据驱动的，别倒回去）：
-    - 第一段「结构化扫描」对像素级缺陷召回不稳：同一张带截断标题的截图，
-      zoom=3 时 8 次里 3 次整段漏报；zoom=6 也偶发两段全瞎。
-    - 第二段「复合提问复核」（问「是否存在裁切/遮挡/不齐」+ 限 3 条 +
-      必须引用控件名）在同一张图上 10/10 稳定召回，干净页 6/6 无误报。
-    所以让复核段打头：复核说有问题就是有问题；复核说没有，再跑一次复核
-    确认（两次都空才敢 PASS）；第一段结构化扫描降级为「复核没发现时补
-    summary/limits 的描述器」，不再拥有放行权。
-    """
+def _review_single_image(original: str, args) -> dict:
     context = f"页面用途：{args.context}" if args.context else "页面用途：未提供。"
     criteria = f"验收要求：{args.criteria}" if args.criteria else "验收要求：未提供；不要臆造规范。"
 
-    original = args.image
     zoomed = upscaled_for_review(original, factor=args.zoom) if args.zoom > 0 else original
+    fast = bool(getattr(args, "fast", False))
     try:
-        # ── 第一优先：复核段（有权发现问题）──
         elapsed = 0.0
         review = {"status": "PASS", "summary": "", "findings": [], "limits": []}
-        for attempt in range(2):
+        max_attempts = 1 if fast else 2
+        recheck_tokens = min(args.max_tokens, 220) if fast else args.max_tokens
+        for _ in range(max_attempts):
             probe = ask(
                 zoomed,
                 UI_RECHECK_PROMPT.format(max_findings=args.max_findings),
                 model_dir=args.model,
-                max_tokens=args.max_tokens,
+                max_tokens=recheck_tokens,
             )
             elapsed = round(elapsed + probe["elapsed_secs"], 2)
             extra = parse_recheck_findings(probe["text"])
@@ -242,44 +232,77 @@ def cmd_ui_review(args):
                 review["summary"] = f"发现 {len(extra)} 处可见问题。"
                 break
         else:
-            # ── 两轮复核都没发现：补一轮结构化描述给 summary/limits（无放行权）──
-            scan = ask(zoomed, UI_REVIEW_PROMPT.format(context=context, criteria=criteria),
-                       model_dir=args.model, max_tokens=args.max_tokens)
-            elapsed = round(elapsed + scan["elapsed_secs"], 2)
-            scanned = parse_ui_review(scan["text"])
-            if scanned["status"] == "ISSUES_FOUND" and scanned["findings"]:
-                # 结构化扫描反而发现了：信它，别吞掉。
-                review = scanned
+            if fast:
+                review["summary"] = "快速单轮复核未发现可见缺陷。"
             else:
-                review["summary"] = scanned["summary"] or "两轮放大复核未发现可见缺陷。"
-                review["limits"] = scanned["limits"]
+                # ── 两轮复核都没发现：补一轮结构化描述给 summary/limits（无放行权）──
+                scan = ask(zoomed, UI_REVIEW_PROMPT.format(context=context, criteria=criteria),
+                           model_dir=args.model, max_tokens=args.max_tokens)
+                elapsed = round(elapsed + scan["elapsed_secs"], 2)
+                scanned = parse_ui_review(scan["text"])
+                if scanned["status"] == "ISSUES_FOUND" and scanned["findings"]:
+                    # 结构化扫描反而发现了：信它，别吞掉。
+                    review = scanned
+                else:
+                    review["summary"] = scanned["summary"] or "两轮放大复核未发现可见缺陷。"
+                    review["limits"] = scanned["limits"]
     finally:
         cleanup_temp_image(zoomed if zoomed != original else "")
 
-    output = {
+    return {
         "ok": review["status"] != "NOT_DETERMINED",
         "image": original,
         **review,
         "elapsed_secs": elapsed,
     }
+
+
+def cmd_ui_review(args):
+    """两段式审查，复核优先；传 --fast 走单轮快速复核；传多张图同进程复用模型权重。"""
+    images = args.images if hasattr(args, "images") and args.images else [args.image]
+    if len(images) == 1:
+        output = _review_single_image(images[0], args)
+        if args.json:
+            print(json.dumps(output, ensure_ascii=False))
+        else:
+            print(f"{output['status']}: {output['summary']}")
+            for finding in output["findings"]:
+                print(f"- [{finding['severity']}] {finding['issue']}")
+                if finding["evidence"]:
+                    print(f"  证据：{finding['evidence']}")
+                if finding["suggestion"]:
+                    print(f"  建议：{finding['suggestion']}")
+            for limit in output["limits"]:
+                print(f"- 范围限制：{limit}")
+            if not output["summary"] and output["status"] == "NOT_DETERMINED":
+                print("原始回复见 JSON 输出的 raw 字段。")
+            print(f"\n⏱ {output['elapsed_secs']:.1f}s", file=sys.stderr)
+        if args.fail_on_issues and output["status"] != "PASS":
+            return 1
+        return 0 if output["status"] != "NOT_DETERMINED" else 2
+
+    results = [_review_single_image(img, args) for img in images]
+    total_elapsed = round(sum(r["elapsed_secs"] for r in results), 2)
+    any_issues = any(r["status"] == "ISSUES_FOUND" for r in results)
+    any_unknown = any(r["status"] == "NOT_DETERMINED" for r in results)
+    overall = "ISSUES_FOUND" if any_issues else ("NOT_DETERMINED" if any_unknown else "PASS")
+    batch_output = {
+        "ok": overall != "NOT_DETERMINED",
+        "status": overall,
+        "results": results,
+        "elapsed_secs": total_elapsed,
+    }
     if args.json:
-        print(json.dumps(output, ensure_ascii=False))
+        print(json.dumps(batch_output, ensure_ascii=False))
     else:
-        print(f"{review['status']}: {review['summary']}")
-        for finding in review["findings"]:
-            print(f"- [{finding['severity']}] {finding['issue']}")
-            if finding["evidence"]:
-                print(f"  证据：{finding['evidence']}")
-            if finding["suggestion"]:
-                print(f"  建议：{finding['suggestion']}")
-        for limit in review["limits"]:
-            print(f"- 范围限制：{limit}")
-        if not review["summary"] and review["status"] == "NOT_DETERMINED":
-            print("原始回复见 JSON 输出的 raw 字段。")
-        print(f"\n⏱ {output['elapsed_secs']:.1f}s", file=sys.stderr)
-    if args.fail_on_issues and review["status"] != "PASS":
+        for r in results:
+            print(f"[{r['status']}] {Path(r['image']).name}: {r['summary']} ({r['elapsed_secs']:.1f}s)")
+            for finding in r["findings"]:
+                print(f"  - [{finding['severity']}] {finding['issue']}")
+        print(f"\n⏱ total {total_elapsed:.1f}s", file=sys.stderr)
+    if args.fail_on_issues and overall != "PASS":
         return 1
-    return 0 if review["status"] != "NOT_DETERMINED" else 2
+    return 0 if overall != "NOT_DETERMINED" else 2
 
 
 def cmd_reverse_prompt(args):
@@ -336,11 +359,13 @@ def main():
     p.set_defaults(func=cmd_cover_check)
 
     p = sub.add_parser("ui-review", help="审查 UI 截图（只判断图中可见问题）")
-    p.add_argument("image", help="UI 截图路径")
+    p.add_argument("images", nargs="+", help="UI 截图路径（可传多张，同进程复用已加载模型）")
     p.add_argument("--context", help="页面用途或用户任务")
     p.add_argument("--criteria", help="设计稿、验收标准或必须满足的要求")
     p.add_argument("--fail-on-issues", action="store_true",
                    help="发现问题或无法判断时返回非零，供验收脚本使用")
+    p.add_argument("--fast", action="store_true",
+                   help="快速单轮复核（跳过二次确认与结构化描述，提速 3-4 倍，适合 CI 流水线）")
     p.add_argument("--zoom", type=float, default=6.0,
                    help="审查前的放大倍数（默认 6；0 表示不放大）")
     p.add_argument("--max-findings", type=int, default=3,
