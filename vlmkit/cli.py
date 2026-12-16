@@ -1,6 +1,9 @@
 """vlm CLI — 本地视觉理解、封面质检与 UI 截图审查。
 
 用法：
+    vlm                                          # 交互式 TUI 启动台（探测 Agent + 接入 Skill）
+    vlm connect [--all | --agent claude,codex]   # 自动探测本地 AI Agent 并写入 SKILL.md
+    vlm agents [--json]                          # 查看本机 Agent 探测与 Skill 接入状态
     vlm describe <图片>                          # 描述主体与色调
     vlm ask <图片> --q "这个问题怎么回答"         # 任意提问
     vlm cover-check <图片|目录> [--batch]        # 音乐封面质检
@@ -9,11 +12,19 @@
 """
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
 from . import __version__
+from .agents import detect_local_agents, install_skill, model_cache_status, uninstall_skill
 from .core import ask, collect_images, cleanup_temp_image, upscaled_for_review, is_supported_image, VisionError
+from .tui import (
+    _color_enabled,
+    render_connect_results,
+    render_dashboard_frame,
+    run_interactive_tui,
+)
 
 PROMPTS = {
     "describe": "用两句话描述这张图片：画面主体、色调氛围。",
@@ -313,6 +324,68 @@ def cmd_reverse_prompt(args):
     return 0
 
 
+def cmd_connect(args):
+    """探测本机 AI Agent、启动专属配色 TUI，或批量自动接入/卸载 SKILL.md。"""
+    home_dir = getattr(args, "home", None)
+    as_json = bool(getattr(args, "json", False))
+    list_only = bool(getattr(args, "list", False))
+    do_all = bool(getattr(args, "all", False))
+    agent_ids = getattr(args, "agent", None) or []
+    do_uninstall = bool(getattr(args, "uninstall", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    no_tui = bool(getattr(args, "no_tui", False))
+
+    if list_only or (as_json and not do_all and not agent_ids and not do_uninstall):
+        agents = detect_local_agents(home_dir=home_dir)
+        model_info = model_cache_status(model_dir=args.model)
+        if as_json:
+            print(json.dumps({
+                "ok": True,
+                "version": __version__,
+                "model": model_info,
+                "agents": agents,
+            }, ensure_ascii=False))
+        else:
+            width = shutil.get_terminal_size((82, 24)).columns
+            print(render_dashboard_frame(
+                agents, model_info, width=width, color=_color_enabled(sys.stdout), interactive=False,
+            ))
+        return 0
+
+    if do_all or agent_ids or do_uninstall:
+        targets = None if (do_all or not agent_ids) else agent_ids
+        if do_uninstall:
+            result = uninstall_skill(targets, home_dir=home_dir, dry_run=dry_run)
+        else:
+            result = install_skill(targets, home_dir=home_dir, dry_run=dry_run)
+        if as_json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(render_connect_results(result, color=_color_enabled(sys.stdout)))
+        return 0 if result["ok"] else 2
+
+    if no_tui:
+        agents = detect_local_agents(home_dir=home_dir)
+        model_info = model_cache_status(model_dir=args.model)
+        width = shutil.get_terminal_size((82, 24)).columns
+        print(render_dashboard_frame(
+            agents, model_info, width=width, color=_color_enabled(sys.stdout), interactive=False,
+        ))
+        return 0
+
+    return run_interactive_tui(home_dir=home_dir, model_dir=args.model)
+
+
+def cmd_agents(args):
+    args.list = True
+    args.all = False
+    args.agent = []
+    args.uninstall = False
+    args.dry_run = False
+    args.no_tui = True
+    return cmd_connect(args)
+
+
 def _add_subcommand_output_options(parser):
     # 根级与子命令级都能写这些标志：调用方常用 `vlm ask img --q "..." --json`。
     # 用 SUPPRESS 作默认值，子命令没写这个标志时不会覆盖根级解析出的值。
@@ -338,7 +411,28 @@ def main():
     # 往往是「你装的哪个版本」，没有这个就只能去翻 site-packages。
     ap.add_argument("--version", action="version",
                     version=f"%(prog)s {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=False)
+
+    p = sub.add_parser(
+        "connect",
+        aliases=["setup", "tui"],
+        help="探测本机 AI Agent、打开交互式 TUI 或自动接入 SKILL.md",
+    )
+    p.add_argument("--all", action="store_true", help="一键接入所有已探测到的本机 Agent")
+    p.add_argument("--agent", action="append", default=[],
+                   help="指定要接入的 Agent（逗号分隔或重复传入，如 --agent claude,codex）")
+    p.add_argument("--uninstall", action="store_true", help="卸载所选 Agent 下的 mlx-vlm-kit Skill")
+    p.add_argument("--dry-run", action="store_true", help="仅预览将写入/移除的 SKILL.md 路径，不修改文件")
+    p.add_argument("--list", action="store_true", help="仅列出本机 Agent 探测与 Skill 接入状态")
+    p.add_argument("--no-tui", action="store_true", help="强制非交互静态输出（即使在 TTY 中）")
+    p.add_argument("--home", default=None, help=argparse.SUPPRESS)
+    _add_subcommand_output_options(p)
+    p.set_defaults(func=cmd_connect)
+
+    p = sub.add_parser("agents", help="查看本机 AI Agent 探测与 Skill 接入状态")
+    p.add_argument("--home", default=None, help=argparse.SUPPRESS)
+    _add_subcommand_output_options(p)
+    p.set_defaults(func=cmd_agents)
 
     p = sub.add_parser("describe", help="描述图片主体与色调")
     p.add_argument("image")
@@ -380,6 +474,16 @@ def main():
     p.set_defaults(func=cmd_reverse_prompt)
 
     args = ap.parse_args()
+    if not getattr(args, "cmd", None):
+        if args.json:
+            args.list = True
+            args.all = False
+            args.agent = []
+            args.uninstall = False
+            args.dry_run = False
+            args.no_tui = True
+            sys.exit(cmd_connect(args))
+        sys.exit(run_interactive_tui(model_dir=args.model))
     try:
         sys.exit(args.func(args))
     except VisionError as e:

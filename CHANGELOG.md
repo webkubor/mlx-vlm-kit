@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 (2026-12-16)
+
+### 新增：本地 AI Agent 探测、Skills 自动接入与专属配色 TUI 启动台
+
+- **无参数启动 TUI（`vlm` / `vlm connect` / `vlm tui` / `vlm setup`）**：零额外依赖纯 stdlib 24-bit TrueColor TUI（启动 <30ms），顶部展示本地 MLX 模型缓存状态与 Agent 探测统计。
+- **每个 Agent 独立专属视觉样式**：内置 9 类 AI Agent（Claude Code、Codex CLI、Antigravity、Cursor、Gemini CLI、OpenCode、DeepSeek Harness、Magpie、Hermes，含 Hermes 多 Profile）的 24-bit RGB 配色、tinted 卡片底色、品牌图标、CLI chip 与专属用法预览；切换光标实时渲染该 Agent 风格卡片。
+- **一键自动写入/更新/卸载 Skill**：`vlm connect --all`、`vlm connect --agent claude,codex`、`--dry-run`、`--uninstall`、`vlm agents --json`，原子写入 `<skills_dir>/mlx-vlm-kit/SKILL.md`，不影响其它技能。
+
+### 新增：`vlm ui-review --fast` 与多图同进程批处理
+
+- `vlm ui-review` 支持一次传入多张截图，同进程复用已加载模型权重（避免每张图重复加载 2.9 GB 权重）。
+- 新增 `--fast` 单轮快速复核（`max_tokens=220`），实测双 1440×900 截图推理总耗时降至 ~10.5s。
+
 ## 0.2.0 (2026-11-12)
 
 ### 新增：UI 截图审查 `vlm ui-review`

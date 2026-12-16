@@ -56,6 +56,16 @@ vlm describe any-image.jpg
 ## 用法
 
 ```bash
+# 打开交互式 TUI 启动台（自动探测本机 AI Agent + 专属配色卡片 + 一键接入 Skill）
+vlm
+vlm connect
+
+# 非交互一键为所有已探测到的本机 Agent 写入 mlx-vlm-kit SKILL.md
+vlm connect --all
+vlm connect --agent claude,codex          # 仅接入指定 Agent
+vlm connect --all --dry-run               # 预演目标路径，不写文件
+vlm agents --json                         # 机器可读的 Agent 探测与接入状态
+
 # 描述一张图
 vlm describe cover.jpg
 
@@ -68,15 +78,31 @@ vlm cover-check ~/Music/album/cover.jpg
 # 批量质检（递归子目录）
 vlm cover-check ~/out/待上传 --batch
 
-# UI 截图审查（改完页面截一张，让它挑像素级的毛病）
-vlm ui-review shot.png --context "设置页卡片操作区"
+# UI 截图审查（--fast 单轮 + 多图同进程复用权重，适合 CI / 改版自查）
+vlm ui-review light.png dark.png --fast --zoom 0 --fail-on-issues --json
 
-# 审查 + 设计要求 + 验收门禁（发现问题退出码非零）
-vlm ui-review shot.png --criteria "按钮尺寸必须一致" --fail-on-issues
+# 严格 UI 截图审查（放大 6 倍 + 两轮复核，适合终验单张细查）
+vlm ui-review shot.png --context "设置页卡片操作区" --criteria "按钮尺寸必须一致" --fail-on-issues
 
 # 反推出图 prompt（英文，直接喂出图模型）
 vlm reverse-prompt great-cover.jpg --lang en
 ```
+
+### AI Agent 自动探测与专属样式 TUI
+
+运行 `vlm` 或 `vlm connect` 时（零额外依赖、Pure Python 24-bit TrueColor，启动 <30ms），会自动扫描本机已安装的 9 类 AI Agent（路径与配色与 `@webkubor/agent-kit` 保持一致），并在 TUI 中按各 Agent 专属主题配色、图标与 CLI 用法卡片展示：
+
+- **Claude Code**（`#D97757` Warm Terracotta · `~/.claude/skills`）
+- **Codex CLI**（`#10A37F` Emerald Terminal · `~/.codex/skills`）
+- **Antigravity**（`#4285F4` Orbital Blue · `~/.gemini/antigravity/skills`）
+- **Cursor**（Monolith Slate · `~/.cursor/skills`）
+- **Gemini CLI**（Prism Sapphire · `~/.gemini/config/skills`）
+- **OpenCode**（Crisp Cyan TTY · `~/.config/opencode/skills`）
+- **DeepSeek Harness**（Cobalt Hex · `~/.dsh/skills`）
+- **Magpie**（Violet Library · `~/.config/magpie/library/skills`）
+- **Hermes**（Amber Multi-Profile · `~/.hermes/skills` 及 `~/.hermes/profiles/*/skills`）
+
+交互快捷键：`↑/↓` 切换 Agent 专属样式预览、`Space` 勾选、`a` 全选已装、`Enter` 一键写入 `mlx-vlm-kit/SKILL.md`、`u` 卸载所选、`q` 退出。非 TTY 环境自动降级为静态着色面板。
 
 输出默认给人看；`--json` 给程序调用（管道友好）：
 
